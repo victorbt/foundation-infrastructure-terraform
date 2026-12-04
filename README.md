@@ -16,7 +16,7 @@ make plan CLOUD=aws ENV=staging LAYER=20-network
 | Capa | Qué levanta | AWS | GCP | Azure |
 |---|---|---|---|---|
 | `00-bootstrap` | State remoto cifrado e identidades de CI sin llaves | lista | lista | pendiente |
-| `20-network` | Red privada con salida a internet | lista | pendiente | pendiente |
+| `20-network` | Red privada con salida a internet | lista | lista | pendiente |
 | `30-platform` | Balanceador, cluster de contenedores y WAF | lista | pendiente | pendiente |
 | `40-postgresql` | PostgreSQL con credenciales en el gestor de secretos | lista | pendiente | pendiente |
 | `10-global`, `15-edge`, `41-mongodb`, `42-redis`, `43-data-lakehouse`, `50-netbird`, `51-netbird-routing-peer`, `60-observability` | | pendiente | pendiente | pendiente |
@@ -31,7 +31,14 @@ Los recursos no son los mismos: cada nube tiene sus propios módulos.
 | State | S3 + KMS, lock nativo | Cloud Storage + KMS, lock nativo |
 | Bucket de state | `<project>-tfstate-<account>-<region>` | `<project>-tfstate-<gcp_project_id>` |
 | Identidad de CI | OIDC de GitHub → roles de IAM | Workload Identity Federation → service accounts |
+| Contrato entre capas | Un parámetro de SSM por valor: `/<project>/<scope>/<capa>/<nombre>` | Un JSON por capa en Cloud Storage: `gs://<project>-contract-<gcp_project_id>/<scope>/<capa>.json` |
+| Salida a internet de la red privada | NAT instance (por costo) | Cloud NAT (administrado) |
 | Metadatos por default | tags (`extra_tags`) | labels (`extra_labels`) |
+
+El contrato usa los mismos nombres relativos en las dos nubes (`vpc/id`, `vpc/cidr-block`,
+`vpc/subnets/private/ids`…) siempre que el concepto exista. En GCP va en un objeto y no en
+Parameter Manager porque ahí los nombres no aceptan `/`, las versiones son inmutables y no hay un
+alias para "la última".
 
 ## Estructura
 
@@ -42,7 +49,7 @@ Los recursos no son los mismos: cada nube tiene sus propios módulos.
 | Construct | `modules/<nube>/<módulo>/` |
 | props por ambiente | `envs/<nube>/<scope>/<capa>.tfvars` |
 | `cdk bootstrap` | `layers/<nube>/00-bootstrap` |
-| Exports / lookups entre stacks | Contrato entre capas: `/<project>/<scope>/<capa>/...` |
+| Exports / lookups entre stacks | Contrato entre capas, con los mismos nombres en todas las nubes |
 
 ```
 modules/<nube>/     módulos reutilizables (sin backend ni provider)
@@ -241,17 +248,55 @@ make init  CLOUD=gcp ENV=global LAYER=00-bootstrap MIGRATE=1
 - **State.** Bucket de Cloud Storage en `gcp_region`, versionado, con acceso uniforme, sin acceso
   público y cifrado con una llave de KMS que rota cada 90 días. Bucket y llave llevan
   `prevent_destroy`. El state de cada capa queda en `<ENV>/<LAYER>/default.tfstate`.
+- **Contrato.** Un segundo bucket, `<project>-contract-<gcp_project_id>`, con las mismas
+  protecciones. Ahí publica cada capa su `<scope>/<capa>.json`.
 - **Federación con GitHub.** Un workload identity pool con un proveedor OIDC que rechaza los
   tokens de cualquier repo que no sea el tuyo. No se crea ninguna llave de service account.
 - **`terraform-plan`.** Roles `Viewer` y `Security Reviewer`; solo se puede usar desde PRs y `main`
-  de tu repo. Lee cualquier state y solo puede crear y borrar los objetos de lock.
+  de tu repo. Lee cualquier state y contrato, y solo puede crear y borrar los objetos de lock.
 - **`terraform-apply-<environment>`.** Una service account por GitHub Environment; solo se puede
-  usar desde un job ligado a ese environment y su permiso sobre el state cubre solo sus prefijos.
-  Empieza con `roles/owner` y conviene reducirlo por ambiente.
+  usar desde un job ligado a ese environment. Lee y escribe el state solo de sus prefijos, lee
+  todos los contratos y escribe solo los de sus prefijos. Un rol propio (`terraformStateLister`)
+  le deja listar el bucket de state sin poder leerlo. Empieza con `roles/owner` y conviene
+  reducirlo por ambiente.
 
 A diferencia de AWS, GCP permite varios proveedores OIDC de GitHub por proyecto, así que no hay
-opción para reutilizar uno existente. Dos cosas no se pueden deshacer rápido: un key ring de KMS
-nunca se borra, y el ID de un pool borrado queda reservado 30 días.
+opción para reutilizar uno existente. Tres cosas no se pueden deshacer rápido: un key ring de KMS
+nunca se borra, el ID de un pool borrado queda reservado 30 días y el de un rol propio, 37.
+
+### 20-network
+
+Va después de `00-bootstrap`, porque publica su contrato en el bucket que crea esa capa.
+
+| Scope | Bloque | Zonas | Cloud NAT | Extras |
+|---|---|---|---|---|
+| regional | 10.10.0.0/16 | 2 | 1 IP estática | |
+| development | 10.13.0.0/16 | 2 | IPs automáticas | |
+| staging | 10.12.0.0/16 | 3 | IPs automáticas | |
+| production | 10.11.0.0/16 | 3 | 2 IPs estáticas | flow logs |
+
+- **VPC en modo custom**, con una subred regional /20 por nivel. En GCP una subred cubre todas las
+  zonas de la región, así que hay una por nivel y no una por zona:
+  - `public`: recursos con IP externa propia; no pasa por NAT.
+  - `private`: sin IP externa; sale a internet por Cloud NAT.
+  - `isolated`: sin IP externa y sin NAT, así que no tiene salida a internet.
+- **Cloud NAT** administrado, solo para la subred privada. No hay instancia que dimensionar ni
+  parchar. Con `nat_static_ip_count` reserva IPs fijas de salida, para allowlists de terceros.
+- **Private Google Access** en las tres subredes: se llega a las APIs de Google (Cloud Storage,
+  Artifact Registry) sin IP externa y sin pasar por NAT. Es el equivalente a los gateway endpoints.
+- **Private services access.** Reserva el siguiente /20 y conecta la red con la de servicios de
+  Google. Ahí viven Cloud SQL y Memorystore con IP privada; cumple el papel que en AWS tienen las
+  subredes aisladas para RDS.
+- **Firewall.** Una VPC custom no trae reglas, así que toda entrada está negada hasta que una
+  capa agregue la suya.
+- **Zonas.** `azs` no cambia la red; se publica en el contrato para que las siguientes capas
+  coloquen ahí sus recursos zonales.
+- **Bloques.** Los 10.10–10.13 no se traslapan con los de AWS (10.0–10.3), para poder conectar
+  las dos nubes más adelante.
+- **Flow logs.** Van a Cloud Logging; su retención se configura en el bucket de logs, no aquí.
+- **Contrato.** Publica `<scope>/network.json` con `vpc/id`, `vpc/name`, `vpc/self-link`,
+  `vpc/cidr-block`, `vpc/region`, `vpc/availability-zones`, `vpc/private-services/{range-name,cidr-block}`
+  y, por nivel, `vpc/subnets/<nivel>/{ids,ipv4-cidr-blocks}`.
 
 ## GitHub
 

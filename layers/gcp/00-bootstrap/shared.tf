@@ -72,6 +72,9 @@ locals {
     },
     var.extra_labels,
   )
+
+  # Where every layer publishes its contract as <scope>/<layer>.json (created by 00-bootstrap).
+  contract_bucket = "${var.project}-contract-${var.gcp_project_id}"
 }
 
 provider "google" {

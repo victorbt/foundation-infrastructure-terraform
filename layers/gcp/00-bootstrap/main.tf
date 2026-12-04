@@ -1,5 +1,6 @@
 # Equivalent of `cdk bootstrap` on GCP: the encrypted, versioned bucket that holds every layer's
-# state. The GCS backend locks natively with a .tflock object, so nothing else is needed.
+# state (the GCS backend locks natively with a .tflock object) and the bucket where layers publish
+# their contracts.
 
 locals {
   # Must match STATE_BUCKET in the Makefile.
@@ -16,7 +17,7 @@ resource "google_project_service" "this" {
   disable_on_destroy = false
 }
 
-# --- State encryption key ------------------------------------------------------------------------
+# --- Encryption key of the state and contract buckets --------------------------------------------
 
 resource "google_kms_key_ring" "state" {
   name     = var.state_kms_key_ring
@@ -96,5 +97,40 @@ resource "google_storage_bucket" "state" {
   }
 
   # The bucket cannot use the key until the storage service agent is allowed to.
+  depends_on = [google_kms_crypto_key_iam_member.storage]
+}
+
+# --- Contract bucket -----------------------------------------------------------------------------
+
+# Each layer publishes what the next ones need as <scope>/<layer>.json here: the counterpart of the
+# SSM contract on AWS. Values are non-secret by contract. It can be rebuilt by re-applying the
+# layers, so unlike the state bucket it has no prevent_destroy.
+resource "google_storage_bucket" "contract" {
+  name     = local.contract_bucket
+  location = local.state_location
+
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = false
+
+  versioning {
+    enabled = true
+  }
+
+  encryption {
+    default_kms_key_name = google_kms_crypto_key.state.id
+  }
+
+  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = var.state_noncurrent_version_days
+      with_state                 = "ARCHIVED"
+    }
+
+    action {
+      type = "Delete"
+    }
+  }
+
   depends_on = [google_kms_crypto_key_iam_member.storage]
 }

@@ -3,8 +3,13 @@ output "state_bucket_name" {
   value       = google_storage_bucket.state.name
 }
 
+output "contract_bucket_name" {
+  description = "Bucket where every layer publishes its contract as <scope>/<layer>.json."
+  value       = google_storage_bucket.contract.name
+}
+
 output "state_kms_key_id" {
-  description = "KMS key that encrypts the state bucket."
+  description = "KMS key that encrypts the state and contract buckets."
   value       = google_kms_crypto_key.state.id
 }
 

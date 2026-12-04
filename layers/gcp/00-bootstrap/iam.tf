@@ -5,7 +5,8 @@ locals {
   github_issuer = "https://token.actions.githubusercontent.com"
   repo_subject  = "repo:${var.github_repository}"
 
-  state_bucket_resource = "projects/_/buckets/${local.state_bucket_name}"
+  state_objects    = "projects/_/buckets/${local.state_bucket_name}/objects"
+  contract_objects = "projects/_/buckets/${local.contract_bucket}/objects"
 }
 
 resource "google_iam_workload_identity_pool" "github" {
@@ -35,7 +36,9 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 }
 
-# Plan: read-only on the project, reads any state, may only create and delete lock files.
+# --- Plan ----------------------------------------------------------------------------------------
+# Read-only on the project. Reads any state and contract; may only create and delete lock files.
+
 module "plan_service_account" {
   source = "../../../modules/gcp/github-oidc-service-account"
 
@@ -65,11 +68,20 @@ resource "google_storage_bucket_iam_member" "plan_lock_state" {
   condition {
     title       = "terraform-lock-files"
     description = "Create and delete only the lock objects of the GCS backend."
-    expression  = "resource.name.startsWith(\"${local.state_bucket_resource}/objects/\") && resource.name.endsWith(\".tflock\")"
+    expression  = "resource.name.startsWith(\"${local.state_objects}/\") && resource.name.endsWith(\".tflock\")"
   }
 }
 
-# Apply: one service account per GitHub Environment, read/write only the state under its prefixes.
+resource "google_storage_bucket_iam_member" "plan_read_contract" {
+  bucket = google_storage_bucket.contract.name
+  role   = "roles/storage.objectViewer"
+  member = module.plan_service_account.member
+}
+
+# --- Apply ---------------------------------------------------------------------------------------
+# One service account per GitHub Environment. It reads and writes only the state under its
+# prefixes, reads every contract and writes only the contracts under its prefixes.
+
 module "apply_service_accounts" {
   source   = "../../../modules/gcp/github-oidc-service-account"
   for_each = var.apply_environments
@@ -83,6 +95,25 @@ module "apply_service_accounts" {
   project_roles               = each.value.project_roles
 }
 
+# Listing objects is checked against the bucket, not against each object, so a prefix condition
+# cannot grant it. This role only lists object names; it cannot read any state.
+resource "google_project_iam_custom_role" "state_lister" {
+  role_id     = var.state_lister_role_id
+  title       = "Terraform state lister"
+  description = "List the objects of the Terraform state bucket without reading them."
+  permissions = ["storage.objects.list"]
+
+  depends_on = [google_project_service.this]
+}
+
+resource "google_storage_bucket_iam_member" "apply_list_state" {
+  for_each = var.apply_environments
+
+  bucket = google_storage_bucket.state.name
+  role   = google_project_iam_custom_role.state_lister.name
+  member = module.apply_service_accounts[each.key].member
+}
+
 resource "google_storage_bucket_iam_member" "apply_state" {
   for_each = var.apply_environments
 
@@ -90,13 +121,31 @@ resource "google_storage_bucket_iam_member" "apply_state" {
   role   = "roles/storage.objectUser"
   member = module.apply_service_accounts[each.key].member
 
-  # Listing is checked against the bucket itself; every other object operation against the object.
   condition {
     title       = "terraform-state-${each.key}"
-    description = "List the bucket; read and write only the state of: ${join(", ", each.value.state_prefixes)}."
-    expression = join(" || ", concat(
-      ["resource.type == \"storage.googleapis.com/Bucket\""],
-      [for prefix in each.value.state_prefixes : "resource.name.startsWith(\"${local.state_bucket_resource}/objects/${prefix}/\")"],
-    ))
+    description = "Read and write only the state of: ${join(", ", each.value.state_prefixes)}."
+    expression  = join(" || ", [for prefix in each.value.state_prefixes : "resource.name.startsWith(\"${local.state_objects}/${prefix}/\")"])
+  }
+}
+
+resource "google_storage_bucket_iam_member" "apply_read_contract" {
+  for_each = var.apply_environments
+
+  bucket = google_storage_bucket.contract.name
+  role   = "roles/storage.objectViewer"
+  member = module.apply_service_accounts[each.key].member
+}
+
+resource "google_storage_bucket_iam_member" "apply_write_contract" {
+  for_each = var.apply_environments
+
+  bucket = google_storage_bucket.contract.name
+  role   = "roles/storage.objectUser"
+  member = module.apply_service_accounts[each.key].member
+
+  condition {
+    title       = "contract-${each.key}"
+    description = "Write only the contracts of: ${join(", ", each.value.state_prefixes)}."
+    expression  = join(" || ", [for prefix in each.value.state_prefixes : "resource.name.startsWith(\"${local.contract_objects}/${prefix}/\")"])
   }
 }

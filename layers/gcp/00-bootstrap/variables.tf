@@ -64,6 +64,12 @@ variable "workload_identity_provider_id" {
   default     = "github-actions"
 }
 
+variable "state_lister_role_id" {
+  description = "ID of the custom role that lets apply service accounts list the state bucket. A deleted custom role keeps its ID reserved for 37 days."
+  type        = string
+  default     = "terraformStateLister"
+}
+
 variable "service_account_prefix" {
   description = "Prefix for the CI service accounts (<prefix>-plan, <prefix>-apply-<environment>)."
   type        = string
@@ -79,9 +85,10 @@ variable "plan_roles" {
 variable "apply_environments" {
   description = <<-EOT
     One apply service account per GitHub Environment. It can only be impersonated from a job bound
-    to that environment and its state grant only covers its prefixes. roles/owner is the starting
-    default because layers create IAM, network, compute and database resources; narrow it per
-    environment later (the state grant only becomes the effective limit once you do).
+    to that environment, and its grants on the state and contract buckets only let it write under
+    its prefixes (the scopes it applies). roles/owner is the starting default because layers create
+    IAM, network, compute and database resources; narrow it per environment later (the bucket
+    grants only become the effective limit once you do).
   EOT
   type = map(object({
     state_prefixes = list(string)

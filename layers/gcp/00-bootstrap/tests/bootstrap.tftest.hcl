@@ -134,13 +134,55 @@ run "apply_service_account_only_writes_its_own_state_prefixes" {
   command = plan
 
   assert {
-    condition     = google_storage_bucket_iam_member.apply_state["production"].condition[0].expression == "resource.type == \"storage.googleapis.com/Bucket\" || resource.name.startsWith(\"projects/_/buckets/foundation-tfstate-example-project-123/objects/production/\")"
-    error_message = "The production apply service account must only write state under production/."
+    condition     = google_storage_bucket_iam_member.apply_state["production"].condition[0].expression == "resource.name.startsWith(\"projects/_/buckets/foundation-tfstate-example-project-123/objects/production/\")"
+    error_message = "The production apply service account must only read and write state under production/."
   }
 
   assert {
-    condition     = google_storage_bucket_iam_member.apply_state["shared"].condition[0].expression == "resource.type == \"storage.googleapis.com/Bucket\" || resource.name.startsWith(\"projects/_/buckets/foundation-tfstate-example-project-123/objects/global/\") || resource.name.startsWith(\"projects/_/buckets/foundation-tfstate-example-project-123/objects/regional/\")"
-    error_message = "The shared apply service account must only write state under global/ and regional/."
+    condition     = google_storage_bucket_iam_member.apply_state["shared"].condition[0].expression == "resource.name.startsWith(\"projects/_/buckets/foundation-tfstate-example-project-123/objects/global/\") || resource.name.startsWith(\"projects/_/buckets/foundation-tfstate-example-project-123/objects/regional/\")"
+    error_message = "The shared apply service account must only read and write state under global/ and regional/."
+  }
+}
+
+run "apply_service_accounts_can_list_the_state_bucket_but_not_read_it" {
+  command = plan
+
+  assert {
+    condition     = google_project_iam_custom_role.state_lister.permissions == toset(["storage.objects.list"])
+    error_message = "The lister role must only list objects: reading state stays limited by prefix."
+  }
+
+  assert {
+    condition     = length(google_storage_bucket_iam_member.apply_list_state) == 2
+    error_message = "Every apply service account needs the lister role on the state bucket."
+  }
+}
+
+run "contract_bucket_matches_the_shared_convention" {
+  command = plan
+
+  assert {
+    condition     = google_storage_bucket.contract.name == "foundation-contract-example-project-123"
+    error_message = "Contract bucket must be <project>-contract-<gcp_project_id> (shared.tf derives the same name for every layer)."
+  }
+
+  assert {
+    condition     = google_storage_bucket.contract.uniform_bucket_level_access && google_storage_bucket.contract.public_access_prevention == "enforced" && google_storage_bucket.contract.versioning[0].enabled
+    error_message = "The contract bucket must be private and versioned."
+  }
+}
+
+run "contracts_are_readable_by_ci_and_writable_only_under_own_prefixes" {
+  command = plan
+
+  assert {
+    condition     = google_storage_bucket_iam_member.plan_read_contract.role == "roles/storage.objectViewer" && google_storage_bucket_iam_member.apply_read_contract["production"].role == "roles/storage.objectViewer"
+    error_message = "Plan and apply service accounts must read every contract."
+  }
+
+  assert {
+    condition     = google_storage_bucket_iam_member.apply_write_contract["production"].condition[0].expression == "resource.name.startsWith(\"projects/_/buckets/foundation-contract-example-project-123/objects/production/\")"
+    error_message = "The production apply service account must only write contracts under production/."
   }
 }
 
