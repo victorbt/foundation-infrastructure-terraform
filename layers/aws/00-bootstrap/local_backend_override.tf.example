@@ -1,0 +1,13 @@
+# Solo para el PRIMER apply de 00-bootstrap, cuando el bucket de state todavía no existe.
+#
+#   cp layers/aws/00-bootstrap/local_backend_override.tf.example layers/aws/00-bootstrap/local_backend_override.tf
+#   make bootstrap-local-init CLOUD=aws
+#   make plan  CLOUD=aws ENV=global LAYER=00-bootstrap
+#   make apply CLOUD=aws ENV=global LAYER=00-bootstrap
+#   rm layers/aws/00-bootstrap/local_backend_override.tf
+#   make init CLOUD=aws ENV=global LAYER=00-bootstrap MIGRATE=1   # sube el state local al bucket
+#
+# Los archivos *_override.tf reemplazan el bloque backend "s3" y están en .gitignore.
+terraform {
+  backend "local" {}
+}

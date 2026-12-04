@@ -17,6 +17,9 @@ override.tf.json
 # Lock files are committed for layers (root modules) only
 modules/**/.terraform.lock.hcl
 
+# Short-lived credentials file that google-github-actions/auth writes into the workspace
+gha-creds-*.json
+
 .terraformrc
 terraform.rc
 .DS_Store
