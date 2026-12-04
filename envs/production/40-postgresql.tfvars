@@ -1,0 +1,10 @@
+# Production: RDS. Single-AZ por costo; rds_multi_az = true para standby con failover automático.
+mode                      = "rds"
+rds_instance_class        = "db.t4g.medium"
+rds_engine_version        = "17"
+rds_allocated_storage     = 100
+rds_max_allocated_storage = 300
+rds_multi_az              = false
+rds_backup_retention_days = 7
+rds_deletion_protection   = true
+rds_db_name               = "app"
