@@ -1,0 +1,23 @@
+# Terraform working data (one TF_DATA_DIR per environment lives under here)
+**/.terraform/*
+
+# State never lives in git (only the first local bootstrap run creates it)
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+
+# Local-only overrides (e.g. the first-run local backend of 00-bootstrap)
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Lock files are committed for layers (root modules) only
+modules/**/.terraform.lock.hcl
+
+.terraformrc
+terraform.rc
+.DS_Store
+.env

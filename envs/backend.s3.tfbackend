@@ -1,0 +1,4 @@
+# Config compartida del backend S3. El Makefile agrega bucket, region y key (<scope>/<capa>/terraform.tfstate),
+# así la key siempre coincide con ENV/LAYER y nunca se apunta al state de otro ambiente por error.
+use_lockfile = true
+encrypt      = true
